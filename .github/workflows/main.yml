@@ -1,0 +1,159 @@
+name: RDP Setup with Pinggy Tunnel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows-rdp:
+    runs-on: windows-latest
+
+    steps:
+      - name: Set up environment
+        run: |
+          # Define the RDP username and password
+          $username = "runneradmin"
+          $password = "@mrzilatan116"
+          
+          # Set as environment variables for later steps
+          echo "USERNAME=$username" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          echo "PASSWORD=$password" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Output "RDP Connection Details:"
+          Write-Output "Username: $username"
+          Write-Output "Password: $password"
+      - name: Download Pinggy executable
+        run: |
+          # Define the path for pinggy.exe
+          $pinggyPath = "$env:GITHUB_WORKSPACE\pinggy.exe"
+          
+          # Download the Pinggy executable
+          Invoke-WebRequest -Uri "https://s3.ap-south-1.amazonaws.com/public.pinggy.binaries/cli/v0.1.4/windows/amd64/pinggy.exe" -OutFile $pinggyPath
+          
+          # Check if the file exists
+          if (!(Test-Path $pinggyPath)) {
+              Write-Output "Pinggy executable download failed."
+              exit 1
+          }
+          Write-Output "Pinggy executable downloaded to: $pinggyPath"
+      - name: Configure Remote Desktop and Set Password
+        run: |
+          # Enable Remote Desktop connections
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          
+          # Enable the Remote Desktop firewall rule
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          
+          # Ensure UserAuthentication is enabled for RDP
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          # Set the password for the runneradmin user
+          $securePassword = ConvertTo-SecureString -AsPlainText $env:PASSWORD -Force
+          Set-LocalUser -Name $env:USERNAME -Password $securePassword
+      - name: Optimize CPU and GPU performance
+        run: |
+          # Set processor count to maximum available (minimum 2)
+          $processorCount = [System.Environment]::ProcessorCount
+          $desiredProcessorCount = [Math]::Max(2, $processorCount)
+          
+          Write-Output "Detected $processorCount processors. Setting to use $desiredProcessorCount processors."
+          
+          # Set processor count via BCDEDIT
+          Start-Process -FilePath "bcdedit" -ArgumentList "/set", "numproc", $desiredProcessorCount -Wait -NoNewWindow
+          
+          # Enable High Performance power plan
+          powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+          
+          # Disable CPU throttling
+          powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100
+          powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100
+          
+          # Enable HPET for better timer resolution
+          bcdedit /set useplatformclock true
+          bcdedit /set disabledynamictick yes
+          
+          # GPU optimizations
+          Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode" -Value 2
+          Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "TdrLevel" -Value 0
+          
+          # Disable GameDVR using the correct registry paths
+          # Create keys if they don't exist
+          $gameDVRPath = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
+          $gameConfigPath = "HKCU:\System\GameConfigStore"
+          
+          if (-not (Test-Path $gameDVRPath)) {
+              New-Item -Path $gameDVRPath -Force
+          }
+          if (-not (Test-Path $gameConfigPath)) {
+              New-Item -Path $gameConfigPath -Force
+          }
+          
+          # Set values to disable GameDVR
+          Set-ItemProperty -Path $gameDVRPath -Name "AppCaptureEnabled" -Value 0 -Type DWord
+          Set-ItemProperty -Path $gameConfigPath -Name "GameDVR_Enabled" -Value 0 -Type DWord
+          
+          Write-Output "CPU and GPU optimizations applied successfully."
+      - name: Download background image
+        run: |
+          # Define the path for the background image
+          $imagePath = "$env:GITHUB_WORKSPACE\Wallpaper.jpeg"
+          # Download the image from Dropbox
+          Invoke-WebRequest -Uri "https://www.dropbox.com/scl/fi/ztey9dl6j30akjo62ie9e/Gemini_Generated_Image_4uqi5r4uqi5r4uqi.png?rlkey=3euurl6g7ct0giexqpzmnuzsd&st=7owrnkfq&dl=0" -OutFile $imagePath
+          if (!(Test-Path $imagePath)) {
+              Write-Output "Image download failed."
+              exit 1
+          }
+          Write-Output "Image downloaded to: $imagePath"
+      - name: Set downloaded image as desktop background
+        run: |
+          $imagePath = "$env:GITHUB_WORKSPACE\Wallpaper.jpeg"
+          
+          # Verify image exists
+          if (!(Test-Path $imagePath)) {
+              Write-Output "Wallpaper image not found at $imagePath"
+              exit 1
+          }
+          
+          $regKey = "HKCU:\Control Panel\Desktop"
+          Set-ItemProperty -Path $regKey -Name "Wallpaper" -Value $imagePath
+          Set-ItemProperty -Path $regKey -Name "WallpaperStyle" -Value "2"
+          Set-ItemProperty -Path $regKey -Name "TileWallpaper" -Value "0"
+          
+          $wallpaperLockKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+          if (-not (Test-Path $wallpaperLockKey)) {
+              New-Item -Path $wallpaperLockKey -Force
+          }
+          Set-ItemProperty -Path $wallpaperLockKey -Name "NoChangingWallPaper" -Value 1
+          # Apply changes immediately
+          rundll32.exe user32.dll, UpdatePerUserSystemParameters
+          Write-Output "Wallpaper set and locked successfully."
+      - name: Start Pinggy TCP tunnel
+        env:
+          PINGGY_API_KEY: ${{ secrets.PINGGY_API_KEY }}
+          USERNAME: ${{ env.USERNAME }}
+          PASSWORD: ${{ env.PASSWORD }}
+        run: |
+          $pinggyPath = "$env:GITHUB_WORKSPACE\pinggy.exe"
+          Set-Location -Path $env:GITHUB_WORKSPACE
+          
+          $apiToken = "${env:PINGGY_API_KEY}+tcp@a.pinggy.io"
+          $command = "& `"$pinggyPath`" -p 443 -R0:localhost:3389 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 $apiToken"
+          $tunnelOutput = Invoke-Expression $command
+          
+          Write-Output "Pinggy tunnel output:"
+          Write-Output $tunnelOutput
+          if ($tunnelOutput -match "tcp://(.+):(\d+)") {
+            $publicIp = $matches[1]
+            $publicPort = $matches[2]
+            
+            Write-Output "Public IP Address: $publicIp"
+            Write-Output "Public Port: $publicPort"
+            Write-Output "Username: $env:USERNAME"
+            Write-Output "Password: $env:PASSWORD"
+          }
+          else {
+            Write-Output "Unable to extract public IP and port from Pinggy output."
+            exit 1
+          }
+      - name: Start 6-hour timer
+        run: |
+          Write-Output "Keeping session open for 6 hours..."
+          Start-Sleep -Seconds 21600
+        shell: pwsh
